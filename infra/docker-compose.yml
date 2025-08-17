@@ -1,0 +1,72 @@
+version: "3.9"
+services:
+  booking-service:
+    build: ./backend/booking-service
+    ports:
+      - "5001:5001"
+    volumes:
+      - ./backend/booking-service:/app
+      - /app/node_modules
+    env_file:
+      - ./backend/booking-service/.env
+    depends_on:
+      - db
+      - redis
+
+  search-service:
+    build: ./backend/search-service
+    ports:
+      - "5004:5004"
+    volumes:
+      - ./backend/search-service:/app
+      - /app/node_modules
+    env_file:
+      - ./backend/search-service/.env
+    depends_on:
+      - db
+      - redis
+
+  profile-service:
+    build: ./backend/profile-service
+    ports:
+      - "5002:5002"
+    volumes:
+      - ./backend/profile-service:/app
+      - /app/node_modules
+    env_file:
+      - ./backend/profile-service/.env
+    depends_on:
+      - db
+      - redis
+
+  schedule-service:
+    build: ./backend/schedule-service
+    ports:
+      - "5003:5003"
+    volumes:
+      - ./backend/schedule-service:/app
+      - /app/node_modules
+    env_file:
+      - ./backend/schedule-service/.env
+    depends_on:
+      - db
+      - redis
+
+  db:
+    image: postgres:15
+    environment:
+      POSTGRES_USER: barber
+      POSTGRES_PASSWORD: secret
+      POSTGRES_DB: barber_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+  redis:
+    image: redis:alpine
+    ports:
+      - "6379:6379"
+
+volumes:
+  pgdata:
