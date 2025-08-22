@@ -1,53 +1,65 @@
 version: "3.9"
 services:
+  auth-service:
+    build: ../backend/auth-service
+    ports:
+      - "5005:5005"
+    volumes:
+      - ../backend/auth-service:/app
+      - /app/node_modules
+    env_file:
+      - ../backend/auth-service/.env
+    depends_on:
+      - db
+      - redis
   booking-service:
-    build: ./backend/booking-service
+    build: ../backend/booking-service
     ports:
       - "5001:5001"
     volumes:
-      - ./backend/booking-service:/app
+      - ../backend/booking-service:/app
       - /app/node_modules
     env_file:
-      - ./backend/booking-service/.env
+      - ../backend/booking-service/.env
     depends_on:
       - db
       - redis
 
   search-service:
-    build: ./backend/search-service
+    build: ../backend/search-service
     ports:
       - "5004:5004"
     volumes:
-      - ./backend/search-service:/app
+      - ../backend/search-service:/app
       - /app/node_modules
     env_file:
-      - ./backend/search-service/.env
+      - ../backend/search-service/.env
     depends_on:
       - db
       - redis
 
   profile-service:
-    build: ./backend/profile-service
+    build: ../backend/profile-service
     ports:
       - "5002:5002"
     volumes:
-      - ./backend/profile-service:/app
+      - ../backend/profile-service:/app
       - /app/node_modules
     env_file:
-      - ./backend/profile-service/.env
+      - ../backend/profile-service/.env
     depends_on:
       - db
       - redis
 
   schedule-service:
-    build: ./backend/schedule-service
+    build: ../backend/schedule-service
     ports:
       - "5003:5003"
     volumes:
-      - ./backend/schedule-service:/app
+      - ../backend/schedule-service:/app
       - /app/node_modules
     env_file:
-      - ./backend/schedule-service/.env
+      - ../backend/schedule-service/.env
     depends_on:
       - db
       - redis
