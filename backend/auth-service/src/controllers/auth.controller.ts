@@ -107,7 +107,7 @@ export const verifyOTP = (req: Request, res: Response) => {
             if (!user.is_active) {
                 Users.markVerified(email, () => {
                     const token = jwt.sign(
-                        { id: user.id, email: user.email },
+                        { id: user.id, email: user.email, role: user.role },
                         process.env.JWT_SECRET!,
                         { expiresIn: "24h" }
                     );
@@ -116,7 +116,7 @@ export const verifyOTP = (req: Request, res: Response) => {
             } else {
                 // Normal login OTP
                 const token = jwt.sign(
-                    { id: user.id, email: user.email },
+                    { id: user.id, email: user.email, role: user.role },
                     process.env.JWT_SECRET!,
                     { expiresIn: "24h" }
                 );
@@ -125,7 +125,6 @@ export const verifyOTP = (req: Request, res: Response) => {
         });
     });
 };
-
 
 
 /* Login user with email/password */
