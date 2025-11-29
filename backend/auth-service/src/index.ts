@@ -1,25 +1,14 @@
-import express from 'express';
-import cors from 'cors';
 import dotenv from 'dotenv';
 import { db } from './config/db.config';
-import authRoute from './routes/auth.route';
+import app from './app';
 
 dotenv.config();
 
+// Connect DB and then start server
 db.connect()
-  .then(() => console.log('✅ Connected to PostgreSQL DB'))
+  .then(() => {
+    console.log('✅ Connected to PostgreSQL DB');
+    const PORT = process.env.PORT || 5000;
+    app.listen(PORT, () => console.log(`auth-service running on port ${PORT}`));
+  })
   .catch((err) => console.error('❌ DB connection failed:', err));
-
-
-const app = express();
-app.use(cors());
-app.use(express.json());
-
-app.get('/', (req, res) => {
-  res.send('auth-service is running!');
-});
-
-app.use('/api', authRoute);
-
-const PORT = process.env.PORT || 5000;
-app.listen(PORT, () => console.log(`auth-service running on port ${PORT}`));

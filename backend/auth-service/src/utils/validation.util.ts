@@ -29,7 +29,7 @@ const registerSchema = Joi.object({
     "string.empty": "Password is required",
     "string.min": "Password must be at least 8 characters",
   }),
-  role: Joi.string().valid("user", "barber", "salon").required().messages({
+  role: Joi.string().valid("user", "admin", "super_admin").required().messages({
     "any.only": "Role must be user, barber, or salon",
   }),
 });
@@ -65,6 +65,9 @@ const socialLoginSchema = Joi.object({
 /** Forgot Password */
 const forgotPasswordSchema = Joi.object({
   email: emailSchema,
+  method: Joi.string().valid("email", "sms").required().messages({
+    "any.only": "Method must be email or sms",
+  }),
 });
 
 /** Generic validation function */

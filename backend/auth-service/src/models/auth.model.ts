@@ -49,7 +49,7 @@ const Users = {
 
   /** Update password */
   updatePassword: (email: string, password: string, callback: (err: Error | null, result?: any) => void) => {
-    const query = "UPDATE users SET password = $1 WHERE email = $2";
+    const query = "UPDATE users SET password = $1, updated_at = NOW() WHERE email = $2";
     db.query(query, [password, email], (err, result) => {
       if (err) return callback(err);
       callback(null, result);
