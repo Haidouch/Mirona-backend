@@ -1,0 +1,68 @@
+generator client {
+  provider = "prisma-client-js"
+  // per service: in a workspace the hoisted @prisma/client would be shared by all services
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// The search index, rebuilt from profile events. It may lag a little behind profile-service (spec 7.7).
+// The migration adds: a full-text column (accent-insensitive), trigram and geo indexes.
+model SearchDocument {
+  profileId     String                   @id @map("profile_id") @db.Uuid
+  type          String
+  name          String
+  description   String?
+  tags          String[]                 @default([])
+  serviceNames  String[]                 @default([]) @map("service_names")
+  // [{ id, name, durationMins, priceAmount, priceCurrency }]
+  services      Json                     @default("[]")
+  cities        String[]                 @default([])
+  ratingAvg     Float                    @default(0) @map("rating_avg")
+  ratingCount   Int                      @default(0) @map("rating_count")
+  priceMin      Float?                   @map("price_min")
+  priceMax      Float?                   @map("price_max")
+  timezone      String                   @default("Africa/Casablanca")
+  sponsored     Boolean                  @default(false)
+  searchVector  Unsupported("tsvector")? @map("search_vector")
+  indexedAt     DateTime                 @default(now()) @map("indexed_at")
+  // when profile-service produced the indexed version: an older event arriving late is ignored
+  sourceVersion DateTime?                @map("source_version") @db.Timestamptz(3)
+
+  locations SearchLocation[]
+  hours     SearchHours[]
+
+  // declared so `prisma migrate dev` keeps them; the expression indexes (trigram on the name, earth distance)
+  // are invisible to Prisma and live only in the migration SQL
+  @@index([searchVector], map: "search_documents_vector_idx", type: Gin)
+  @@index([tags], map: "search_documents_tags_idx", type: Gin)
+  @@map("search_documents")
+}
+
+model SearchLocation {
+  id        String         @id @default(uuid()) @db.Uuid
+  profileId String         @map("profile_id") @db.Uuid
+  lat       Float
+  lon       Float
+  city      String?
+  document  SearchDocument @relation(fields: [profileId], references: [profileId], onDelete: Cascade)
+
+  @@index([profileId])
+  @@map("search_locations")
+}
+
+// weekly opening hours in the profile's time zone, for "open now"; 0 = Sunday
+model SearchHours {
+  id        String         @id @default(uuid()) @db.Uuid
+  profileId String         @map("profile_id") @db.Uuid
+  dayOfWeek Int            @map("day_of_week")
+  opensAt   DateTime       @map("opens_at") @db.Time(0)
+  closesAt  DateTime       @map("closes_at") @db.Time(0)
+  document  SearchDocument @relation(fields: [profileId], references: [profileId], onDelete: Cascade)
+
+  @@index([profileId, dayOfWeek])
+  @@map("search_hours")
+}
