@@ -1,0 +1,117 @@
+generator client {
+  provider = "prisma-client-js"
+  // per service: in a workspace the hoisted @prisma/client would be shared by all services
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum BookingStatus {
+  provisional
+  confirmed
+  cancelled
+  completed
+  no_show
+}
+
+enum PaymentMode {
+  online
+  at_salon
+}
+
+model Booking {
+  id              String        @id @default(uuid()) @db.Uuid
+  userId          String        @map("user_id") @db.Uuid
+  // profile-service ids: the barber who performs it, the salon if any
+  barberId        String        @map("barber_id") @db.Uuid
+  salonId         String?       @map("salon_id") @db.Uuid
+  // the profile that sells the service and gets paid
+  payeeId         String        @map("payee_id") @db.Uuid
+  serviceId       String        @map("service_id") @db.Uuid
+  serviceName     String        @map("service_name")
+  startsAt        DateTime      @map("starts_at") @db.Timestamptz(3)
+  endsAt          DateTime      @map("ends_at") @db.Timestamptz(3)
+  status          BookingStatus @default(provisional)
+  priceAmount     Decimal       @map("price_amount") @db.Decimal(10, 2)
+  priceCurrency   String        @map("price_currency") @db.Char(3)
+  paymentMode     PaymentMode   @map("payment_mode")
+  paymentId       String?       @map("payment_id") @db.Uuid
+  // schedule-service reservation holding the time
+  lockId          String?       @map("lock_id") @db.Uuid
+  holdExpiresAt   DateTime?     @map("hold_expires_at") @db.Timestamptz(3)
+  // the barber has to accept it (profile booking rule)
+  awaitingBarber  Boolean       @default(false) @map("awaiting_barber")
+  // the refund rules when the booking was made: later changes to the profile don't apply to it
+  policy          Json          @default("{}")
+  idempotencyKey  String        @map("idempotency_key")
+  seriesId        String?       @map("series_id") @db.Uuid
+  rescheduleCount Int           @default(0) @map("reschedule_count")
+  refundAmount    Decimal       @default(0) @map("refund_amount") @db.Decimal(10, 2)
+  cancelReason    String?       @map("cancel_reason")
+  cancelledBy     String?       @map("cancelled_by")
+  remindersSent   String[]      @default([]) @map("reminders_sent")
+  confirmedAt     DateTime?     @map("confirmed_at")
+  cancelledAt     DateTime?     @map("cancelled_at")
+  completedAt     DateTime?     @map("completed_at")
+  createdAt       DateTime      @default(now()) @map("created_at")
+  updatedAt       DateTime      @updatedAt @map("updated_at")
+
+  history BookingHistory[]
+
+  // spec 6.7: the same key from the same client never creates a second booking
+  @@unique([userId, idempotencyKey])
+  @@index([userId, startsAt])
+  @@index([barberId, startsAt])
+  @@index([salonId, startsAt])
+  @@index([status, holdExpiresAt])
+  @@index([status, startsAt])
+  @@map("bookings")
+}
+
+// audit trail of every change (spec 6.9)
+model BookingHistory {
+  id        String   @id @default(uuid()) @db.Uuid
+  bookingId String   @map("booking_id") @db.Uuid
+  action    String
+  actorId   String?  @map("actor_id") @db.Uuid
+  detail    Json     @default("{}")
+  createdAt DateTime @default(now()) @map("created_at")
+  booking   Booking  @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@index([bookingId, createdAt])
+  @@map("booking_history")
+}
+
+// Inbox: events this service handled. A row is claimed before the handler runs and stamped processed_at
+// when it succeeded; a claim older than a couple of minutes without it means the handler crashed.
+model ProcessedEvent {
+  id          String    @id @db.Uuid
+  type        String
+  claimedAt   DateTime  @default(now()) @map("claimed_at")
+  processedAt DateTime? @map("processed_at")
+
+  @@map("processed_events")
+}
+
+// Transactional outbox: each event is written in the same transaction as the change it describes, then
+// published to RabbitMQ by the relay (@mirona/shared, events/outbox.ts). Published rows are kept 3 days.
+model OutboxEvent {
+  id            String    @id @db.Uuid
+  // publication order
+  seq           BigInt    @unique @default(autoincrement())
+  type          String
+  source        String
+  payload       Json
+  // request id of the request that caused the event
+  correlationId String?   @map("correlation_id")
+  occurredAt    DateTime  @default(now()) @map("occurred_at") @db.Timestamptz(3)
+  publishedAt   DateTime? @map("published_at") @db.Timestamptz(3)
+  attempts      Int       @default(0)
+  lastError     String?   @map("last_error")
+
+  @@index([publishedAt, seq])
+  @@map("outbox_events")
+}

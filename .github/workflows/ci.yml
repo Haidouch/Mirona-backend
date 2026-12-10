@@ -1,0 +1,130 @@
+# Build and test gate for main: every pull request to main must pass these jobs before it is merged
+# (make them required in the repository settings, see the README), and main is checked again after each merge.
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# a new push to the same pull request cancels the run still in progress
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Lint, types, build and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      # the integration tests create and drop their own databases on this server
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: test
+        ports:
+          - 5440:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+      # for the broker tests of @mirona/shared (routing, retries, dead letters)
+      rabbitmq:
+        image: rabbitmq:4.1-alpine
+        env:
+          RABBITMQ_DEFAULT_USER: test
+          RABBITMQ_DEFAULT_PASS: test
+        ports:
+          - 5673:5672
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      TEST_PG_SERVER: postgresql://postgres:test@127.0.0.1:5440
+      RABBITMQ_TEST_URL: amqp://test:test@127.0.0.1:5673
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run prisma:generate
+      - run: npm run lint
+      - run: npm run format:check
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
+
+  e2e:
+    name: End-to-end through the gateway
+    runs-on: ubuntu-latest
+    needs: check
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+
+      # infra/.env and backend/<service>/.env with fresh secrets, as on a developer's machine
+      - run: node infra/init-env.mjs
+
+      - name: Start Postgres, Redis, RabbitMQ, Mailpit and the gateway
+        run: >-
+          docker compose -f infra/docker-compose.yml -f infra/docker-compose.dev.yml --env-file infra/.env
+          up -d --wait postgres redis rabbitmq mailpit gateway-local
+
+      - run: npm run build
+      - run: npm run db:deploy
+
+      - name: Start the six services
+        run: |
+          mkdir -p logs
+          for name in auth profile schedule booking payment search; do
+            (cd "backend/$name-service" && nohup node --env-file=.env dist/server.js > "../../logs/$name.log" 2>&1 &)
+          done
+
+      - name: Wait until every service is ready
+        run: |
+          for port in 5001 5002 5003 5004 5005 5006; do
+            for attempt in $(seq 1 60); do
+              curl -fs "http://127.0.0.1:$port/ready" > /dev/null && break
+              if [ "$attempt" = 60 ]; then echo "service on port $port is not ready"; exit 1; fi
+              sleep 1
+            done
+          done
+          curl -fs http://127.0.0.1:8080/health
+
+      - run: npm run test:e2e
+
+      - name: Service and container logs
+        if: failure()
+        run: |
+          tail -n 100 logs/*.log
+          docker compose -f infra/docker-compose.yml -f infra/docker-compose.dev.yml --env-file infra/.env logs --tail 100
+
+  images:
+    name: Docker image (${{ matrix.service }})
+    runs-on: ubuntu-latest
+    needs: check
+    timeout-minutes: 20
+    strategy:
+      matrix:
+        service:
+          [auth-service, profile-service, schedule-service, booking-service, payment-service, search-service]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build ${{ matrix.service }}
+        run: docker build -f backend/Dockerfile --build-arg SERVICE=${{ matrix.service }} -t mirona/${{ matrix.service }}:ci .

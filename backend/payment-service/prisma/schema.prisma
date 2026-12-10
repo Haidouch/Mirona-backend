@@ -1,0 +1,122 @@
+generator client {
+  provider = "prisma-client-js"
+  // per service: in a workspace the hoisted @prisma/client would be shared by all services
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum PaymentStatus {
+  pending
+  succeeded
+  failed
+  canceled
+  partially_refunded
+  refunded
+}
+
+enum PayoutStatus {
+  scheduled
+  paid
+  failed
+}
+
+// Amounts are integers in the currency's minor unit (centimes for MAD), never floats.
+// Card numbers never reach us: the gateway holds them, we keep its ids (spec 8.7, PCI-DSS).
+model PaymentIntent {
+  id             String        @id @default(uuid()) @db.Uuid
+  bookingId      String        @map("booking_id") @db.Uuid
+  userId         String        @map("user_id") @db.Uuid
+  // the salon or barber profile that gets paid out
+  payeeId        String        @map("payee_id") @db.Uuid
+  amount         Int
+  currency       String        @db.Char(3)
+  method         String        @default("card")
+  status         PaymentStatus @default(pending)
+  gatewayId      String?       @unique @map("gateway_id")
+  idempotencyKey String        @unique @map("idempotency_key")
+  amountRefunded Int           @default(0) @map("amount_refunded")
+  failureReason  String?       @map("failure_reason")
+  createdAt      DateTime      @default(now()) @map("created_at")
+  updatedAt      DateTime      @updatedAt @map("updated_at")
+
+  transactions Transaction[]
+
+  @@index([bookingId])
+  @@index([payeeId, status, createdAt])
+  @@map("payment_intents")
+}
+
+// Append-only ledger: the migration adds a trigger that refuses UPDATE and DELETE (spec 8.9).
+model Transaction {
+  id             String        @id @default(uuid()) @db.Uuid
+  intentId       String        @map("intent_id") @db.Uuid
+  // what happened: payment, refund
+  kind           String
+  status         String
+  amount         Int
+  currency       String        @db.Char(3)
+  gatewayTxId    String?       @map("gateway_tx_id")
+  // refunds requested by booking-service: the same key never refunds twice
+  idempotencyKey String?       @unique @map("idempotency_key")
+  eventTs        DateTime      @default(now()) @map("event_ts")
+  intent         PaymentIntent @relation(fields: [intentId], references: [id])
+
+  @@index([intentId])
+  @@index([eventTs])
+  @@map("transactions")
+}
+
+// every webhook received, so a redelivery is processed once and unknown ones are kept for review
+model WebhookEvent {
+  id          String    @id
+  type        String
+  receivedAt  DateTime  @default(now()) @map("received_at")
+  processedAt DateTime? @map("processed_at")
+  attempts    Int       @default(0)
+  lastError   String?   @map("last_error")
+
+  @@map("webhook_events")
+}
+
+model Payout {
+  id            String       @id @default(uuid()) @db.Uuid
+  payeeId       String       @map("payee_id") @db.Uuid
+  periodStart   DateTime     @map("period_start")
+  periodEnd     DateTime     @map("period_end")
+  currency      String       @db.Char(3)
+  grossAmount   Int          @map("gross_amount")
+  feeAmount     Int          @map("fee_amount")
+  netAmount     Int          @map("net_amount")
+  paymentCount  Int          @map("payment_count")
+  status        PayoutStatus @default(scheduled)
+  scheduledDate DateTime     @map("scheduled_date")
+  createdAt     DateTime     @default(now()) @map("created_at")
+  updatedAt     DateTime     @updatedAt @map("updated_at")
+
+  @@unique([payeeId, periodStart, periodEnd, currency])
+  @@map("payouts")
+}
+
+// Transactional outbox: each event is written in the same transaction as the change it describes, then
+// published to RabbitMQ by the relay (@mirona/shared, events/outbox.ts). Published rows are kept 3 days.
+model OutboxEvent {
+  id            String    @id @db.Uuid
+  // publication order
+  seq           BigInt    @unique @default(autoincrement())
+  type          String
+  source        String
+  payload       Json
+  // request id of the request that caused the event
+  correlationId String?   @map("correlation_id")
+  occurredAt    DateTime  @default(now()) @map("occurred_at") @db.Timestamptz(3)
+  publishedAt   DateTime? @map("published_at") @db.Timestamptz(3)
+  attempts      Int       @default(0)
+  lastError     String?   @map("last_error")
+
+  @@index([publishedAt, seq])
+  @@map("outbox_events")
+}

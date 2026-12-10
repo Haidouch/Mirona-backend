@@ -1,0 +1,152 @@
+generator client {
+  provider = "prisma-client-js"
+  // per service: in a workspace the hoisted @prisma/client would be shared by all services
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  client
+  barber
+  salon
+  admin
+}
+
+enum UserStatus {
+  pending_verification
+  active
+  suspended
+  deleted
+}
+
+enum OtpChannel {
+  email
+  sms
+}
+
+enum OtpPurpose {
+  verify_email
+  verify_phone
+  login
+  reset_password
+}
+
+model User {
+  id                 String     @id @default(uuid()) @db.Uuid
+  // stored normalized: lowercase email, E.164 phone
+  email              String?    @unique
+  phone              String?    @unique
+  name               String
+  passwordHash       String?    @map("password_hash")
+  roles              Role[]
+  status             UserStatus @default(pending_verification)
+  emailVerifiedAt    DateTime?  @map("email_verified_at")
+  phoneVerifiedAt    DateTime?  @map("phone_verified_at")
+  googleId           String?    @unique @map("google_id")
+  // TOTP secret, AES-256-GCM encrypted at rest
+  mfaSecret          String?    @map("mfa_secret")
+  mfaEnabled         Boolean    @default(false) @map("mfa_enabled")
+  failedLoginCount   Int        @default(0) @map("failed_login_count")
+  failedLoginStarted DateTime?  @map("failed_login_started")
+  lockedUntil        DateTime?  @map("locked_until")
+  suspendedReason    String?    @map("suspended_reason")
+  createdAt          DateTime   @default(now()) @map("created_at")
+  updatedAt          DateTime   @updatedAt @map("updated_at")
+  deletedAt          DateTime?  @map("deleted_at")
+
+  refreshTokens  RefreshToken[]
+  otps           Otp[]
+  passwordResets PasswordReset[]
+  loginAudits    LoginAudit[]
+
+  @@map("users")
+}
+
+// Rotated on every refresh. A token reused after rotation revokes its whole family (theft detection).
+model RefreshToken {
+  id         String    @id @default(uuid()) @db.Uuid
+  userId     String    @map("user_id") @db.Uuid
+  tokenHash  String    @unique @map("token_hash")
+  familyId   String    @map("family_id") @db.Uuid
+  expiresAt  DateTime  @map("expires_at")
+  revokedAt  DateTime? @map("revoked_at")
+  replacedBy String?   @map("replaced_by") @db.Uuid
+  ip         String?
+  userAgent  String?   @map("user_agent")
+  createdAt  DateTime  @default(now()) @map("created_at")
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([familyId])
+  @@map("refresh_tokens")
+}
+
+model Otp {
+  id          String     @id @default(uuid()) @db.Uuid
+  userId      String?    @map("user_id") @db.Uuid
+  destination String
+  channel     OtpChannel
+  purpose     OtpPurpose
+  codeHash    String     @map("code_hash")
+  expiresAt   DateTime   @map("expires_at")
+  attempts    Int        @default(0)
+  consumedAt  DateTime?  @map("consumed_at")
+  createdAt   DateTime   @default(now()) @map("created_at")
+  user        User?      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([destination, purpose, createdAt])
+  @@map("otps")
+}
+
+model PasswordReset {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  tokenHash String    @unique @map("token_hash")
+  expiresAt DateTime  @map("expires_at")
+  usedAt    DateTime? @map("used_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("password_resets")
+}
+
+model LoginAudit {
+  id         String   @id @default(uuid()) @db.Uuid
+  userId     String?  @map("user_id") @db.Uuid
+  identifier String
+  method     String
+  success    Boolean
+  reason     String?
+  ip         String?
+  userAgent  String?  @map("user_agent")
+  createdAt  DateTime @default(now()) @map("created_at")
+  user       User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@map("login_audits")
+}
+
+// Transactional outbox: each event is written in the same transaction as the change it describes, then
+// published to RabbitMQ by the relay (@mirona/shared, events/outbox.ts). Published rows are kept 3 days.
+model OutboxEvent {
+  id            String    @id @db.Uuid
+  // publication order
+  seq           BigInt    @unique @default(autoincrement())
+  type          String
+  source        String
+  payload       Json
+  // request id of the request that caused the event
+  correlationId String?   @map("correlation_id")
+  occurredAt    DateTime  @default(now()) @map("occurred_at") @db.Timestamptz(3)
+  publishedAt   DateTime? @map("published_at") @db.Timestamptz(3)
+  attempts      Int       @default(0)
+  lastError     String?   @map("last_error")
+
+  @@index([publishedAt, seq])
+  @@map("outbox_events")
+}
