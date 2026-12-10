@@ -1,0 +1,220 @@
+generator client {
+  provider = "prisma-client-js"
+  // per service: in a workspace the hoisted @prisma/client would be shared by all services
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum ProfileType {
+  barber
+  salon
+}
+
+enum ProfileStatus {
+  active
+  suspended
+  deleted
+}
+
+enum Visibility {
+  public
+  private
+}
+
+enum MemberStatus {
+  invited
+  active
+}
+
+model Profile {
+  id                   String        @id @default(uuid()) @db.Uuid
+  // the auth-service user who manages it
+  ownerUserId          String        @map("owner_user_id") @db.Uuid
+  type                 ProfileType
+  name                 String
+  description          String?
+  phone                String?
+  website              String?
+  // { instagram, facebook, tiktok, ... }
+  socialLinks          Json          @default("{}") @map("social_links")
+  tags                 String[]      @default([])
+  certifications       String[]      @default([])
+  visibility           Visibility    @default(public)
+  status               ProfileStatus @default(active)
+  sponsored            Boolean       @default(false)
+  timezone             String        @default("Africa/Casablanca")
+  // booking rules read by booking-service
+  manualConfirmation   Boolean       @default(false) @map("manual_confirmation")
+  fullRefundHours      Int           @default(24) @map("full_refund_hours")
+  partialRefundHours   Int           @default(2) @map("partial_refund_hours")
+  partialRefundPercent Int           @default(50) @map("partial_refund_percent")
+  ratingAvg            Decimal       @default(0) @map("rating_avg") @db.Decimal(3, 2)
+  ratingCount          Int           @default(0) @map("rating_count")
+  bookingCount         Int           @default(0) @map("booking_count")
+  createdAt            DateTime      @default(now()) @map("created_at")
+  updatedAt            DateTime      @updatedAt @map("updated_at")
+
+  locations Location[]
+  services  ServiceOffering[]
+  media     Media[]
+  hours     BusinessHours[]
+  reviews   Review[]
+  barberOf  Membership[]      @relation("barber")
+  barbers   Membership[]      @relation("salon")
+
+  @@index([ownerUserId])
+  @@index([type, status, visibility])
+  @@map("profiles")
+}
+
+model Location {
+  id        String  @id @default(uuid()) @db.Uuid
+  profileId String  @map("profile_id") @db.Uuid
+  label     String?
+  address   String
+  city      String?
+  country   String  @default("MA")
+  lat       Float
+  lon       Float
+  isPrimary Boolean @default(false) @map("is_primary")
+  profile   Profile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+
+  @@index([profileId])
+  @@map("locations")
+}
+
+model ServiceOffering {
+  id            String   @id @default(uuid()) @db.Uuid
+  profileId     String   @map("profile_id") @db.Uuid
+  // e.g. coupe, rasage, barbe, soin
+  category      String
+  name          String
+  description   String?
+  durationMins  Int      @map("duration_mins")
+  priceAmount   Decimal  @map("price_amount") @db.Decimal(10, 2)
+  // ISO 4217
+  priceCurrency String   @default("MAD") @map("price_currency") @db.Char(3)
+  active        Boolean  @default(true)
+  createdAt     DateTime @default(now()) @map("created_at")
+  profile       Profile  @relation(fields: [profileId], references: [id], onDelete: Cascade)
+
+  @@index([profileId])
+  @@map("services")
+}
+
+model Media {
+  id         String   @id @default(uuid()) @db.Uuid
+  profileId  String   @map("profile_id") @db.Uuid
+  url        String
+  // the storage's id, to delete the file
+  storageId  String   @map("storage_id")
+  type       String   @default("image")
+  caption    String?
+  uploadedAt DateTime @default(now()) @map("uploaded_at")
+  profile    Profile  @relation(fields: [profileId], references: [id], onDelete: Cascade)
+
+  @@index([profileId])
+  @@map("media")
+}
+
+// generic weekly hours shown on the profile and used by search ("open now"); 0 = Sunday
+model BusinessHours {
+  id        String  @id @default(uuid()) @db.Uuid
+  profileId String  @map("profile_id") @db.Uuid
+  dayOfWeek Int     @map("day_of_week")
+  opensAt   String  @map("opens_at")
+  closesAt  String  @map("closes_at")
+  profile   Profile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+
+  @@index([profileId])
+  @@map("business_hours")
+}
+
+// a barber working in a salon: the salon invites, the barber accepts
+model Membership {
+  salonId   String       @map("salon_id") @db.Uuid
+  barberId  String       @map("barber_id") @db.Uuid
+  status    MemberStatus @default(invited)
+  createdAt DateTime     @default(now()) @map("created_at")
+  salon     Profile      @relation("salon", fields: [salonId], references: [id], onDelete: Cascade)
+  barber    Profile      @relation("barber", fields: [barberId], references: [id], onDelete: Cascade)
+
+  @@id([salonId, barberId])
+  @@map("memberships")
+}
+
+model Review {
+  id           String   @id @default(uuid()) @db.Uuid
+  profileId    String   @map("profile_id") @db.Uuid
+  // one review per completed booking
+  bookingId    String   @unique @map("booking_id") @db.Uuid
+  authorUserId String?  @map("author_user_id") @db.Uuid
+  authorName   String   @map("author_name")
+  rating       Int
+  comment      String?
+  hidden       Boolean  @default(false)
+  createdAt    DateTime @default(now()) @map("created_at")
+  profile      Profile  @relation(fields: [profileId], references: [id], onDelete: Cascade)
+
+  @@index([profileId, createdAt])
+  @@map("reviews")
+}
+
+// filled from BookingCompleted: who may review whom
+model CompletedBooking {
+  bookingId   String   @id @map("booking_id") @db.Uuid
+  userId      String   @map("user_id") @db.Uuid
+  barberId    String   @map("barber_id") @db.Uuid
+  salonId     String?  @map("salon_id") @db.Uuid
+  completedAt DateTime @default(now()) @map("completed_at")
+
+  @@index([userId])
+  @@map("completed_bookings")
+}
+
+model ClientProfile {
+  userId      String   @id @map("user_id") @db.Uuid
+  name        String
+  phone       String?
+  avatarUrl   String?  @map("avatar_url")
+  // e.g. { "preferredBarberId": "...", "notes": "..." }
+  preferences Json     @default("{}")
+  favorites   String[] @default([]) @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@map("client_profiles")
+}
+
+// events already applied: a retried delivery must not count twice
+model ProcessedEvent {
+  id          String   @id @db.Uuid
+  type        String
+  processedAt DateTime @default(now()) @map("processed_at")
+
+  @@map("processed_events")
+}
+
+// Transactional outbox: each event is written in the same transaction as the change it describes, then
+// published to RabbitMQ by the relay (@mirona/shared, events/outbox.ts). Published rows are kept 3 days.
+model OutboxEvent {
+  id            String    @id @db.Uuid
+  // publication order
+  seq           BigInt    @unique @default(autoincrement())
+  type          String
+  source        String
+  payload       Json
+  // request id of the request that caused the event
+  correlationId String?   @map("correlation_id")
+  occurredAt    DateTime  @default(now()) @map("occurred_at") @db.Timestamptz(3)
+  publishedAt   DateTime? @map("published_at") @db.Timestamptz(3)
+  attempts      Int       @default(0)
+  lastError     String?   @map("last_error")
+
+  @@index([publishedAt, seq])
+  @@map("outbox_events")
+}
