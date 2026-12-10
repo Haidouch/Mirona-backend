@@ -1,0 +1,195 @@
+# Development: the whole platform in Docker with hot reload, layered on docker-compose.yml.
+#   npm run docker:dev
+#   (= docker compose -f infra/docker-compose.yml -f infra/docker-compose.dev.yml --env-file infra/.env up --build)
+#
+# - one development image with every dependency; backend/ is mounted from your machine, so saving a file
+#   reloads that service (tsx watch, by polling: file events don't reach containers from Windows or macOS)
+# - the `shared` container recompiles @mirona/shared on change, and the services reload after it
+# - besides the gateway (8080), each service is published on localhost (5001 to 5006), as are Postgres (5432),
+#   Redis (6379), RabbitMQ (5672, console 15672) and Mailpit (8025 web, 1025 SMTP)
+# - the web app is the built one (service web); for hot reload of the app, use docker:infra and `npx expo start`
+# - its own project, mirona-dev, so its containers and data never mix with the production-like stack
+#
+# Only the infrastructure and a gateway, to run the services on your machine instead:
+#   npm run docker:infra   (Postgres, Redis, RabbitMQ, Mailpit, and gateway-local on 8080)
+#   npm run dev:all        (the six services, with hot reload)
+#   npx expo start --web   (in Mirona-mobile: the app, which gateway-local serves at http://localhost:8080)
+
+name: mirona-dev
+
+# whatever NODE_ENV says in infra/.env, these containers run in development mode
+x-dev-env: &dev-env
+  NODE_ENV: development
+
+services:
+  postgres:
+    environment:
+      # lets `prisma migrate dev` create its shadow database (see postgres/init-databases.sh)
+      GRANT_CREATEDB: '1'
+    ports:
+      - '127.0.0.1:5432:5432'
+
+  redis:
+    ports:
+      - '127.0.0.1:6379:6379'
+
+  # AMQP for services running on your machine (the console, 15672, is already published)
+  rabbitmq:
+    ports:
+      - '127.0.0.1:5672:5672'
+
+  # the web UI (8025) is already published; this adds SMTP for services running on your machine
+  mailpit:
+    ports:
+      - '127.0.0.1:1025:1025'
+
+  # the API gateway in front of services running on your machine (npm run dev:all), not in containers.
+  # Only started by name (npm run docker:infra): `docker:dev` has the real gateway on the same port.
+  gateway-local:
+    image: nginx:1.27-alpine
+    profiles: [local]
+    restart: unless-stopped
+    environment:
+      # the Expo development server (npx expo start --web), with hot reload
+      WEB_UPSTREAM: host.docker.internal:8081
+      AUTH_UPSTREAM: host.docker.internal:5005
+      PROFILE_UPSTREAM: host.docker.internal:5002
+      SCHEDULE_UPSTREAM: host.docker.internal:5003
+      BOOKING_UPSTREAM: host.docker.internal:5001
+      PAYMENT_UPSTREAM: host.docker.internal:5006
+      SEARCH_UPSTREAM: host.docker.internal:5004
+    # Docker Desktop knows host.docker.internal; Linux needs it spelled out
+    extra_hosts:
+      - 'host.docker.internal:host-gateway'
+    volumes:
+      - ./nginx/templates:/etc/nginx/templates:ro
+    # 127.0.0.1 by default. GATEWAY_BIND=0.0.0.0 in infra/.env lets a phone on the same private network
+    # (Expo Go) call the API; never on a public Wi-Fi, where it exposes the development API to strangers
+    ports:
+      - '${GATEWAY_BIND:-127.0.0.1}:8080:8080'
+
+  # recompiles @mirona/shared into backend/shared/dist on every change
+  shared:
+    build: &dev-build
+      context: ..
+      dockerfile: backend/Dockerfile
+      target: dev
+    image: mirona/dev
+    working_dir: /app/backend/shared
+    command:
+      [
+        'tsc',
+        '-p',
+        'tsconfig.json',
+        '--watch',
+        '--preserveWatchOutput',
+        '--watchFile',
+        'dynamicprioritypolling',
+        '--watchDirectory',
+        'dynamicprioritypolling',
+      ]
+    volumes:
+      - ../backend:/app/backend
+    healthcheck:
+      test: ['CMD', 'test', '-f', '/app/backend/shared/dist/index.js']
+      interval: 5s
+      timeout: 3s
+      retries: 60
+    networks: [backend]
+
+  # each service: the development image, the source mounted, its own Prisma client kept in a volume (the one
+  # in your folder is built for your OS), migrations applied, then tsx watch
+  auth-service:
+    build: !override
+      <<: *dev-build
+    image: mirona/dev
+    working_dir: /app/backend/auth-service
+    environment: *dev-env
+    command:
+      [
+        'sh',
+        '-c',
+        'prisma generate && prisma migrate deploy && tsx src/seed.ts && exec tsx watch src/server.ts',
+      ]
+    volumes:
+      - ../backend:/app/backend
+      - /app/backend/auth-service/generated
+    ports:
+      - '127.0.0.1:5005:5005'
+    depends_on:
+      shared: { condition: service_healthy }
+
+  profile-service:
+    build: !override
+      <<: *dev-build
+    image: mirona/dev
+    working_dir: /app/backend/profile-service
+    environment: *dev-env
+    command: ['sh', '-c', 'prisma generate && prisma migrate deploy && exec tsx watch src/server.ts']
+    volumes:
+      - ../backend:/app/backend
+      - /app/backend/profile-service/generated
+    ports:
+      - '127.0.0.1:5002:5002'
+    depends_on:
+      shared: { condition: service_healthy }
+
+  schedule-service:
+    build: !override
+      <<: *dev-build
+    image: mirona/dev
+    working_dir: /app/backend/schedule-service
+    environment: *dev-env
+    command: ['sh', '-c', 'prisma generate && prisma migrate deploy && exec tsx watch src/server.ts']
+    volumes:
+      - ../backend:/app/backend
+      - /app/backend/schedule-service/generated
+    ports:
+      - '127.0.0.1:5003:5003'
+    depends_on:
+      shared: { condition: service_healthy }
+
+  booking-service:
+    build: !override
+      <<: *dev-build
+    image: mirona/dev
+    working_dir: /app/backend/booking-service
+    environment: *dev-env
+    command: ['sh', '-c', 'prisma generate && prisma migrate deploy && exec tsx watch src/server.ts']
+    volumes:
+      - ../backend:/app/backend
+      - /app/backend/booking-service/generated
+    ports:
+      - '127.0.0.1:5001:5001'
+    depends_on:
+      shared: { condition: service_healthy }
+
+  payment-service:
+    build: !override
+      <<: *dev-build
+    image: mirona/dev
+    working_dir: /app/backend/payment-service
+    environment: *dev-env
+    command: ['sh', '-c', 'prisma generate && prisma migrate deploy && exec tsx watch src/server.ts']
+    volumes:
+      - ../backend:/app/backend
+      - /app/backend/payment-service/generated
+    ports:
+      - '127.0.0.1:5006:5006'
+    depends_on:
+      shared: { condition: service_healthy }
+
+  search-service:
+    build: !override
+      <<: *dev-build
+    image: mirona/dev
+    working_dir: /app/backend/search-service
+    environment: *dev-env
+    command: ['sh', '-c', 'prisma generate && prisma migrate deploy && exec tsx watch src/server.ts']
+    volumes:
+      - ../backend:/app/backend
+      - /app/backend/search-service/generated
+    ports:
+      - '127.0.0.1:5004:5004'
+    depends_on:
+      shared: { condition: service_healthy }

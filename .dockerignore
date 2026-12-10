@@ -1,0 +1,14 @@
+**/node_modules
+**/dist
+**/generated
+**/coverage
+**/tests
+**/*.test.ts
+**/vitest.config.ts
+.git
+.github
+**/.env
+**/.env.*
+*.pdf
+*.log
+infra

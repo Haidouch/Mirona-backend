@@ -1,84 +1,231 @@
-version: "3.9"
+# The whole platform on one machine: docker compose -f infra/docker-compose.yml --env-file infra/.env up --build
+# App and API: http://localhost:8080 (the web app at /, the API at /api)
+# Mailpit (e-mails sent in development): http://localhost:8025 · RabbitMQ console: http://localhost:15672
+# Only the gateway and those two consoles are published; Postgres, Redis, RabbitMQ and the services stay on the
+# internal network.
+#
+# Services call each other over HTTP only when they need an answer now (hold a slot, start a payment). Every
+# other exchange is an event on RabbitMQ, written first to the publisher's own database (transactional outbox)
+# so it is never lost; see the "Events" section of the README.
+
+name: mirona
+
+x-service: &service
+  restart: unless-stopped
+  depends_on:
+    postgres:
+      condition: service_healthy
+    rabbitmq:
+      condition: service_healthy
+  networks: [backend]
+
+# NODE_ENV=production makes each service refuse to start without the providers it needs (Stripe, Cloudinary, SMTP...)
+x-common-env: &common-env
+  NODE_ENV: ${NODE_ENV:-production}
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+  INTERNAL_TOKEN: ${INTERNAL_TOKEN:?set INTERNAL_TOKEN in infra/.env}
+  AUTH_JWKS_URL: http://auth-service:5005/.well-known/jwks.json
+  CORS_ORIGINS: ${CORS_ORIGINS:?set CORS_ORIGINS in infra/.env}
+  TRUST_PROXY: 1
+  RABBITMQ_URL: amqp://mirona:${RABBITMQ_PASSWORD:?run node infra/init-env.mjs}@rabbitmq:5672
+  # Swagger UI (/docs): empty = on, except with NODE_ENV=production
+  API_DOCS: ${API_DOCS:-}
+
+x-mail-env: &mail-env
+  SMTP_HOST: ${SMTP_HOST:-mailpit}
+  SMTP_PORT: ${SMTP_PORT:-1025}
+  SMTP_USER: ${SMTP_USER:-}
+  SMTP_PASS: ${SMTP_PASS:-}
+  SMTP_FROM: ${SMTP_FROM:-Mirona <no-reply@mirona.local>}
+  TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID:-}
+  TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN:-}
+  TWILIO_FROM: ${TWILIO_FROM:-}
+
 services:
-  auth-service:
-    build: ../backend/auth-service
-    ports:
-      - "5005:5005"
-    volumes:
-      - ../backend/auth-service:/app
-      - /app/node_modules
-    env_file:
-      - ../backend/auth-service/.env
-    depends_on:
-      - db
-      - redis
-  booking-service:
-    build: ../backend/booking-service
-    ports:
-      - "5001:5001"
-    volumes:
-      - ../backend/booking-service:/app
-      - /app/node_modules
-    env_file:
-      - ../backend/booking-service/.env
-    depends_on:
-      - db
-      - redis
-
-  search-service:
-    build: ../backend/search-service
-    ports:
-      - "5004:5004"
-    volumes:
-      - ../backend/search-service:/app
-      - /app/node_modules
-    env_file:
-      - ../backend/search-service/.env
-    depends_on:
-      - db
-      - redis
-
-  profile-service:
-    build: ../backend/profile-service
-    ports:
-      - "5002:5002"
-    volumes:
-      - ../backend/profile-service:/app
-      - /app/node_modules
-    env_file:
-      - ../backend/profile-service/.env
-    depends_on:
-      - db
-      - redis
-
-  schedule-service:
-    build: ../backend/schedule-service
-    ports:
-      - "5003:5003"
-    volumes:
-      - ../backend/schedule-service:/app
-      - /app/node_modules
-    env_file:
-      - ../backend/schedule-service/.env
-    depends_on:
-      - db
-      - redis
-
-  db:
-    image: postgres:15
+  postgres:
+    image: postgres:16-alpine
     environment:
-      POSTGRES_USER: barber
-      POSTGRES_PASSWORD: secret
-      POSTGRES_DB: barber_db
-    ports:
-      - "5432:5432"
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run node infra/init-env.mjs first}
+      AUTH_DB_PASSWORD: ${AUTH_DB_PASSWORD:?}
+      PROFILE_DB_PASSWORD: ${PROFILE_DB_PASSWORD:?}
+      SCHEDULE_DB_PASSWORD: ${SCHEDULE_DB_PASSWORD:?}
+      BOOKING_DB_PASSWORD: ${BOOKING_DB_PASSWORD:?}
+      PAYMENT_DB_PASSWORD: ${PAYMENT_DB_PASSWORD:?}
+      SEARCH_DB_PASSWORD: ${SEARCH_DB_PASSWORD:?}
     volumes:
       - pgdata:/var/lib/postgresql/data
+      - ./postgres/init-databases.sh:/docker-entrypoint-initdb.d/init-databases.sh:ro
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U postgres']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [backend]
 
   redis:
-    image: redis:alpine
+    image: redis:7-alpine
+    command: ['redis-server', '--appendonly', 'yes']
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [backend]
+
+  # the message broker: one topic exchange (mirona.events), one queue per consuming service with its retry
+  # and dead-letter queues (backend/shared/src/events/broker.ts)
+  rabbitmq:
+    image: rabbitmq:4.1-management-alpine
+    # the data directory is named after the host: a fixed name keeps the queues across re-creations
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: mirona
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?run node infra/init-env.mjs}
+    volumes:
+      - rabbitmqdata:/var/lib/rabbitmq
     ports:
-      - "6379:6379"
+      # management console (user mirona, password RABBITMQ_PASSWORD in infra/.env)
+      - '127.0.0.1:15672:15672'
+    healthcheck:
+      test: ['CMD', 'rabbitmq-diagnostics', '-q', 'ping']
+      interval: 10s
+      timeout: 10s
+      start_period: 20s
+      retries: 12
+    networks: [backend]
+
+  # catches every e-mail in development; set SMTP_* to a real provider in production
+  mailpit:
+    image: axllent/mailpit:latest
+    ports:
+      - '127.0.0.1:8025:8025'
+    networks: [backend]
+
+  auth-service:
+    <<: *service
+    build: { context: .., dockerfile: backend/Dockerfile, args: { SERVICE: auth-service } }
+    image: mirona/auth-service
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+    environment:
+      <<: [*common-env, *mail-env]
+      PORT: 5005
+      DATABASE_URL: postgresql://auth_svc:${AUTH_DB_PASSWORD}@postgres:5432/auth_db
+      REDIS_URL: redis://redis:6379
+      JWT_PRIVATE_KEY: ${JWT_PRIVATE_KEY:?set JWT_PRIVATE_KEY in infra/.env}
+      MFA_ENCRYPTION_KEY: ${MFA_ENCRYPTION_KEY:?set MFA_ENCRYPTION_KEY in infra/.env}
+      APP_URL: ${APP_URL:-http://localhost:8080}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-}
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-}
+    # migrations, then the first admin (no-op once one exists), then the server
+    command:
+      ['sh', '-c', '/app/node_modules/.bin/prisma migrate deploy && node dist/seed.js && node dist/server.js']
+
+  profile-service:
+    <<: *service
+    build: { context: .., dockerfile: backend/Dockerfile, args: { SERVICE: profile-service } }
+    image: mirona/profile-service
+    environment:
+      <<: *common-env
+      PORT: 5002
+      DATABASE_URL: postgresql://profile_svc:${PROFILE_DB_PASSWORD}@postgres:5432/profile_db
+      AUTH_SERVICE_URL: http://auth-service:5005
+      CLOUDINARY_CLOUD_NAME: ${CLOUDINARY_CLOUD_NAME:-}
+      CLOUDINARY_API_KEY: ${CLOUDINARY_API_KEY:-}
+      CLOUDINARY_API_SECRET: ${CLOUDINARY_API_SECRET:-}
+      GEOCODING_URL: ${GEOCODING_URL:-}
+
+  schedule-service:
+    <<: *service
+    build: { context: .., dockerfile: backend/Dockerfile, args: { SERVICE: schedule-service } }
+    image: mirona/schedule-service
+    environment:
+      <<: *common-env
+      PORT: 5003
+      DATABASE_URL: postgresql://schedule_svc:${SCHEDULE_DB_PASSWORD}@postgres:5432/schedule_db
+      PROFILE_SERVICE_URL: http://profile-service:5002
+
+  booking-service:
+    <<: *service
+    build: { context: .., dockerfile: backend/Dockerfile, args: { SERVICE: booking-service } }
+    image: mirona/booking-service
+    environment:
+      <<: [*common-env, *mail-env]
+      PORT: 5001
+      DATABASE_URL: postgresql://booking_svc:${BOOKING_DB_PASSWORD}@postgres:5432/booking_db
+      AUTH_SERVICE_URL: http://auth-service:5005
+      PROFILE_SERVICE_URL: http://profile-service:5002
+      SCHEDULE_SERVICE_URL: http://schedule-service:5003
+      PAYMENT_SERVICE_URL: http://payment-service:5006
+
+  payment-service:
+    <<: *service
+    build: { context: .., dockerfile: backend/Dockerfile, args: { SERVICE: payment-service } }
+    image: mirona/payment-service
+    environment:
+      <<: *common-env
+      PORT: 5006
+      DATABASE_URL: postgresql://payment_svc:${PAYMENT_DB_PASSWORD}@postgres:5432/payment_db
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      PLATFORM_FEE_PERCENT: ${PLATFORM_FEE_PERCENT:-10}
+      PROFILE_SERVICE_URL: http://profile-service:5002
+
+  search-service:
+    <<: *service
+    build: { context: .., dockerfile: backend/Dockerfile, args: { SERVICE: search-service } }
+    image: mirona/search-service
+    environment:
+      <<: *common-env
+      PORT: 5004
+      DATABASE_URL: postgresql://search_svc:${SEARCH_DB_PASSWORD}@postgres:5432/search_db
+      PROFILE_SERVICE_URL: http://profile-service:5002
+
+  # the web app (Expo web export served by nginx), built from the Mirona-mobile folder next to this repository
+  web:
+    build:
+      context: ${MOBILE_APP_DIR:-../../Mirona-mobile}
+      args:
+        EXPO_PUBLIC_API_URL: /
+        EXPO_PUBLIC_STRIPE_PUBLISHABLE_KEY: ${STRIPE_PUBLISHABLE_KEY:-}
+    image: mirona/web
+    restart: unless-stopped
+    networks: [backend]
+
+  gateway:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    environment:
+      WEB_UPSTREAM: web:80
+      AUTH_UPSTREAM: auth-service:5005
+      PROFILE_UPSTREAM: profile-service:5002
+      SCHEDULE_UPSTREAM: schedule-service:5003
+      BOOKING_UPSTREAM: booking-service:5001
+      PAYMENT_UPSTREAM: payment-service:5006
+      SEARCH_UPSTREAM: search-service:5004
+    volumes:
+      - ./nginx/templates:/etc/nginx/templates:ro
+    ports:
+      - '8080:8080'
+    depends_on:
+      auth-service: { condition: service_healthy }
+      profile-service: { condition: service_healthy }
+      schedule-service: { condition: service_healthy }
+      booking-service: { condition: service_healthy }
+      payment-service: { condition: service_healthy }
+      search-service: { condition: service_healthy }
+      web: { condition: service_healthy }
+    networks: [backend]
+
+networks:
+  backend:
 
 volumes:
   pgdata:
+  redisdata:
+  rabbitmqdata:
