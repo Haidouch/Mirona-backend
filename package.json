@@ -1,19 +1,50 @@
 {
   "name": "barber-app",
   "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
-  "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+  "private": true,
+  "description": "Mirona: barbershop booking platform (microservices)",
+  "workspaces": [
+    "backend/shared",
+    "backend/auth-service",
+    "backend/profile-service",
+    "backend/schedule-service",
+    "backend/booking-service",
+    "backend/payment-service",
+    "backend/search-service"
+  ],
+  "engines": {
+    "node": ">=22.9"
   },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
-  "type": "commonjs",
-  "dependencies": {
-    "pg": "^8.16.3"
+  "scripts": {
+    "build:shared": "npm run build -w @mirona/shared",
+    "build": "npm run build:shared && npm run build --workspaces --if-present",
+    "typecheck": "npm run build:shared && npm run typecheck --workspaces --if-present",
+    "lint": "eslint backend",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "npm run build:shared && npm run test --workspaces --if-present",
+    "prisma:generate": "npm run prisma:generate --workspaces --if-present",
+    "test:e2e": "vitest run --config backend/e2e/vitest.config.ts",
+    "db:deploy": "npm run db:deploy --workspaces --if-present",
+    "docker:up": "docker compose -f infra/docker-compose.yml --env-file infra/.env up --build -d",
+    "docker:down": "docker compose -f infra/docker-compose.yml --env-file infra/.env down",
+    "docker:dev": "docker compose -f infra/docker-compose.yml -f infra/docker-compose.dev.yml --env-file infra/.env up --build",
+    "docker:dev:down": "docker compose -f infra/docker-compose.yml -f infra/docker-compose.dev.yml --env-file infra/.env down",
+    "docker:infra": "docker compose -f infra/docker-compose.yml -f infra/docker-compose.dev.yml --env-file infra/.env up -d postgres redis rabbitmq mailpit gateway-local",
+    "dev:all": "npm run build:shared && node scripts/dev-all.mjs"
   },
   "devDependencies": {
-    "@types/pg": "^8.15.5"
+    "@eslint/js": "^9.39.1",
+    "@types/express": "^5.0.3",
+    "@types/node": "^22.19.1",
+    "@types/supertest": "^6.0.3",
+    "eslint": "^9.39.1",
+    "globals": "^16.5.0",
+    "prettier": "^3.6.2",
+    "supertest": "^7.1.4",
+    "tsx": "^4.20.6",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.47.0",
+    "vitest": "^3.2.4"
   }
 }

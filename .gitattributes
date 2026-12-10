@@ -1,0 +1,5 @@
+# Files run or read inside Linux containers keep LF line endings, even on Windows checkouts
+# (a CRLF shell script fails in the Postgres container; nginx templates are read there too)
+*.sh text eol=lf
+*.template text eol=lf
+Dockerfile text eol=lf
