@@ -1,0 +1,97 @@
+generator client {
+  provider = "prisma-client-js"
+  // per service: in a workspace the hoisted @prisma/client would be shared by all services
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum ReservationStatus {
+  locked
+  booked
+  released
+  expired
+}
+
+// per barber (a profile-service barber profile id)
+model Schedule {
+  barberId     String   @id @map("barber_id") @db.Uuid
+  timezone     String   @default("Africa/Casablanca")
+  // candidate start times are this many minutes apart
+  slotStepMins Int      @default(15) @map("slot_step_mins")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  hours      WorkingHours[]
+  exceptions ScheduleException[]
+
+  @@map("schedules")
+}
+
+// local times in the schedule's timezone; 0 = Sunday. Several ranges per day are allowed (lunch break).
+model WorkingHours {
+  id         String   @id @default(uuid()) @db.Uuid
+  barberId   String   @map("barber_id") @db.Uuid
+  locationId String?  @map("location_id") @db.Uuid
+  dayOfWeek  Int      @map("day_of_week")
+  startTime  String   @map("start_time")
+  endTime    String   @map("end_time")
+  schedule   Schedule @relation(fields: [barberId], references: [barberId], onDelete: Cascade)
+
+  @@index([barberId, dayOfWeek])
+  @@map("working_hours")
+}
+
+// closures: holidays, sick days, a blocked afternoon
+model ScheduleException {
+  id       String   @id @default(uuid()) @db.Uuid
+  barberId String   @map("barber_id") @db.Uuid
+  startsAt DateTime @map("starts_at") @db.Timestamptz(3)
+  endsAt   DateTime @map("ends_at") @db.Timestamptz(3)
+  reason   String?
+  schedule Schedule @relation(fields: [barberId], references: [barberId], onDelete: Cascade)
+
+  @@index([barberId, startsAt])
+  @@map("schedule_exceptions")
+}
+
+// A held or booked time range. "locked" holds expire (TTL) unless booking confirms them.
+// The migration adds an exclusion constraint: two active reservations of a barber can't overlap.
+model Reservation {
+  id        String            @id @default(uuid()) @db.Uuid
+  barberId  String            @map("barber_id") @db.Uuid
+  startsAt  DateTime          @map("starts_at") @db.Timestamptz(3)
+  endsAt    DateTime          @map("ends_at") @db.Timestamptz(3)
+  status    ReservationStatus @default(locked)
+  bookingId String?           @map("booking_id") @db.Uuid
+  expiresAt DateTime?         @map("expires_at") @db.Timestamptz(3)
+  createdAt DateTime          @default(now()) @map("created_at")
+  updatedAt DateTime          @updatedAt @map("updated_at")
+
+  @@index([barberId, startsAt])
+  @@index([status, expiresAt])
+  @@map("reservations")
+}
+
+// Transactional outbox: each event is written in the same transaction as the change it describes, then
+// published to RabbitMQ by the relay (@mirona/shared, events/outbox.ts). Published rows are kept 3 days.
+model OutboxEvent {
+  id            String    @id @db.Uuid
+  // publication order
+  seq           BigInt    @unique @default(autoincrement())
+  type          String
+  source        String
+  payload       Json
+  // request id of the request that caused the event
+  correlationId String?   @map("correlation_id")
+  occurredAt    DateTime  @default(now()) @map("occurred_at") @db.Timestamptz(3)
+  publishedAt   DateTime? @map("published_at") @db.Timestamptz(3)
+  attempts      Int       @default(0)
+  lastError     String?   @map("last_error")
+
+  @@index([publishedAt, seq])
+  @@map("outbox_events")
+}
