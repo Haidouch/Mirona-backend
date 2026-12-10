@@ -1,18 +1,20 @@
-import express from 'express';
-import cors from 'cors';
-import authRoute from './routes/auth.route';
-import swaggerDoc from './middlewares/swagger';
+import { apiDocsEnabled, createServiceApp, finishApp } from '@mirona/shared';
+import type { Express } from 'express';
+import type { AuthDeps } from './application/deps';
+import { apiDocs } from './presentation/docs';
+import { createRoutes } from './presentation/routes';
 
-const app = express();
-app.use(cors());
-app.use(express.json());
-
-app.get('/', (req, res) => {
-  res.send('auth-service is running!');
-});
-
-app.use('/api/v1', authRoute);
-
-swaggerDoc(app);
-
-export default app;
+export function createApp(deps: AuthDeps): Express {
+  const app = createServiceApp({
+    name: 'auth-service',
+    logger: deps.logger,
+    trustProxy: deps.env.TRUST_PROXY,
+    corsOrigins: deps.env.CORS_ORIGINS,
+    docs: apiDocsEnabled(deps.env) ? apiDocs : undefined,
+    ready: async () => {
+      await deps.db.$queryRaw`SELECT 1`;
+    },
+  });
+  app.use(createRoutes(deps));
+  return finishApp(app);
+}
